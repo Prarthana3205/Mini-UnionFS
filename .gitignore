@@ -1,0 +1,12 @@
+# Build
+mini_unionfs
+*.o
+
+# Test directories
+lower/
+upper/
+mnt/
+testmnt/
+
+# Misc
+*.log

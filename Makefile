@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall `pkg-config fuse3 --cflags`
+CFLAGS = -Wall -Iinclude `pkg-config fuse3 --cflags`
 LDFLAGS = `pkg-config fuse3 --libs`
 
 SRC = src/main.c src/fs.c src/path.c src/cow.c src/whiteout.c

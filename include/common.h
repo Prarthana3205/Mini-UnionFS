@@ -1,7 +1,7 @@
 #ifndef COMMON_H
 #define COMMON_H
 
-#define FUSE_USE_VERSION 31 
+#define FUSE_USE_VERSION 26
 #include <fuse.h>
 
 struct mini_unionfs_state {

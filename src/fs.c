@@ -1,48 +1,41 @@
-#define FUSE_USE_VERSION 31
-#include <fuse.h>
 #include <stdio.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <sys/stat.h>
 #include "fs.h"
 #include "path.h"
 #include "common.h"
+#include "whiteout.h"
 #include <string.h>
 #include <limits.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
 
-static int unionfs_getattr(const char *path, struct stat *stbuf, struct fuse_file_info *fi)
+static int unionfs_getattr(const char *path, struct stat *stbuf)
 {
-char resolved[PATH_MAX];
-int res;
+	char resolved[PATH_MAX];
+	int res;
 
-memset(stbuf, 0, sizeof(struct stat));
+	memset(stbuf, 0, sizeof(struct stat));
 
-fprintf(stderr, "GETATTR: %s\n", path);
+	// Call your function
+	res = resolve_path(path, resolved);
 
-// Handle root directory
-if (strcmp(path, "/") == 0) {
-stbuf->st_mode = S_IFDIR | 0755;
-stbuf->st_nlink = 2;
-return 0;
+	if (res == -ENOENT) {
+	return -ENOENT;
+	}
+
+	// Call lstat on resolved path
+	if (lstat(resolved, stbuf) == -1) {
+	return -errno;
+	}
+
+	return 0;
 }
 
-res = resolve_path(path, resolved);
-
-if (res == -ENOENT) {
-return -ENOENT;
-}
-
-if (lstat(resolved, stbuf) == -1) {
-return -errno;
-}
-
-return 0;
-}
-
-static int unionfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, off_t offset, struct fuse_file_info *fi, enum fuse_readdir_flags flags) 
+static int unionfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, off_t offset, struct fuse_file_info *fi) 
 {
+    (void)offset;
+    (void)fi;
     DIR *dp;
     struct dirent *de;
 
@@ -51,35 +44,39 @@ static int unionfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, 
 
     struct mini_unionfs_state *state = UNIONFS_DATA;
 
+    // Track seen files (to avoid duplicates)
     char seen[1024][256];
     int seen_count = 0;
 
-    fprintf(stderr, "READDIR: %s\n", path);
+    // Add default entries
+    filler(buf, ".", NULL, 0);
+    filler(buf, "..", NULL, 0);
 
-    filler(buf, ".", NULL, 0, 0);
-    filler(buf, "..", NULL, 0, 0);
-
+    // ------------------ UPPER DIR ------------------
     snprintf(upper_path, PATH_MAX, "%s%s", state->upper_dir, path);
 
     dp = opendir(upper_path);
     if (dp != NULL) {
         while ((de = readdir(dp)) != NULL) {
 
+            // Skip . and ..
             if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
                 continue;
 
+            // Skip whiteout files
             if (strncmp(de->d_name, ".wh.", 4) == 0)
                 continue;
 
-            fprintf(stderr, "UPPER: %s\n", de->d_name);
+            // Add to output
+            filler(buf, de->d_name, NULL, 0);
 
-            filler(buf, de->d_name, NULL, 0, 0);
-
+            // Mark as seen
             strcpy(seen[seen_count++], de->d_name);
         }
         closedir(dp);
     }
 
+    // ------------------ LOWER DIR ------------------
     snprintf(lower_path, PATH_MAX, "%s%s", state->lower_dir, path);
 
     dp = opendir(lower_path);
@@ -91,6 +88,7 @@ static int unionfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, 
 
             int hidden = 0;
 
+            // Check if whiteout exists
             char whiteout[PATH_MAX];
             snprintf(whiteout, PATH_MAX, "%s%s/.wh.%s",
                      state->upper_dir, path, de->d_name);
@@ -103,8 +101,7 @@ static int unionfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, 
             if (hidden)
                 continue;
 
-            fprintf(stderr, "LOWER: %s\n", de->d_name);
-
+            // Check if already in upper
             int already_seen = 0;
             for (int i = 0; i < seen_count; i++) {
                 if (strcmp(seen[i], de->d_name) == 0) {
@@ -116,7 +113,8 @@ static int unionfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, 
             if (already_seen)
                 continue;
 
-            filler(buf, de->d_name, NULL, 0, 0);
+            // Add to output
+            filler(buf, de->d_name, NULL, 0);
         }
         closedir(dp);
     }
@@ -126,46 +124,49 @@ static int unionfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, 
 
 static int unionfs_open(const char *path, struct fuse_file_info *fi)
 {
-char resolved[PATH_MAX];
-int res;
+    char resolved[PATH_MAX];
+    int res = resolve_path(path, resolved);
+    if (res == -ENOENT) {
+        return -ENOENT;
+    }
 
-fprintf(stderr, "OPEN: %s\n", path);
+    int fd = open(resolved, fi->flags);
+    if (fd == -1) {
+        return -errno;
+    }
 
-res = resolve_path(path, resolved);
-if (res != 0)
-return res;
-
-return 0;
+    close(fd);
+    return 0;
 }
 
-static int unionfs_read(const char *path, char *buf, size_t size, off_t offset,
-                        struct fuse_file_info *fi)
+static int unionfs_read(const char *path, char *buf, size_t size, off_t offset, struct fuse_file_info *fi)
 {
-char resolved[PATH_MAX];
-int fd;
-int res;
+    (void)fi;
 
-fprintf(stderr, "READ: %s\n", path);
+    char resolved[PATH_MAX];
+    int res = resolve_path(path, resolved);
+    if (res == -ENOENT) {
+        return -ENOENT;
+    }
 
-res = resolve_path(path, resolved);
-if (res != 0)
-return res;
+    int fd = open(resolved, O_RDONLY);
+    if (fd == -1) {
+        return -errno;
+    }
 
-fd = open(resolved, O_RDONLY);
-if (fd == -1)
-return -errno;
+    res = pread(fd, buf, size, offset);
+    if (res == -1) {
+        res = -errno;
+    }
 
-res = pread(fd, buf, size, offset);
-if (res == -1)
-res = -errno;
-
-close(fd);
-return res;
+    close(fd);
+    return res;
 }
 
 struct fuse_operations unionfs_oper = { 
-.getattr = unionfs_getattr, 
-.readdir = unionfs_readdir,
-.open    = unionfs_open,
-.read    = unionfs_read,
+	.getattr = unionfs_getattr, 
+	.readdir = unionfs_readdir,
+	.open = unionfs_open,
+	.read = unionfs_read,
+    .unlink = unionfs_unlink,
 };

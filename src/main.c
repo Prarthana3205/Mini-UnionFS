@@ -1,5 +1,3 @@
-#define FUSE_USE_VERSION 31
-#include <fuse.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>

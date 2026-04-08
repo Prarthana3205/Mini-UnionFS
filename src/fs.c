@@ -162,10 +162,85 @@ res = -errno;
 close(fd);
 return res;
 }
+static int unionfs_create(const char *path, mode_t mode,
+                          struct fuse_file_info *fi)
+{
+    char upper_path[PATH_MAX];
+
+    struct mini_unionfs_state *state =
+        (struct mini_unionfs_state *)fuse_get_context()->private_data;
+
+    snprintf(upper_path, PATH_MAX, "%s%s", state->upper_dir, path);
+
+    int fd = open(upper_path, fi->flags, mode);
+    if (fd < 0)
+        return -errno;
+
+    close(fd);
+    return 0;
+}
+static int unionfs_write(const char *path,
+                         const char *buf,
+                         size_t size,
+                         off_t offset,
+                         struct fuse_file_info *fi)
+{
+    char upper_path[PATH_MAX];
+    char lower_path[PATH_MAX];
+
+    struct mini_unionfs_state *state =
+        (struct mini_unionfs_state *)fuse_get_context()->private_data;
+
+    fprintf(stderr, "WRITE: %s\n", path);
+
+    // Build paths
+    snprintf(upper_path, PATH_MAX, "%s%s", state->upper_dir, path);
+    snprintf(lower_path, PATH_MAX, "%s%s", state->lower_dir, path);
+
+    // -------- COW LOGIC --------
+    if (access(upper_path, F_OK) != 0 && access(lower_path, F_OK) == 0)
+    {
+        int in = open(lower_path, O_RDONLY);
+        if (in < 0)
+            return -errno;
+
+        int out = open(upper_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (out < 0)
+        {
+            close(in);
+            return -errno;
+        }
+
+        char buffer[4096];
+        ssize_t n;
+
+        while ((n = read(in, buffer, sizeof(buffer))) > 0)
+        {
+            write(out, buffer, n);
+        }
+
+        close(in);
+        close(out);
+    }
+
+    // -------- WRITE TO UPPER --------
+    int fd = open(upper_path, O_WRONLY | O_CREAT, 0644);
+    if (fd < 0)
+        return -errno;
+
+    int res = pwrite(fd, buf, size, offset);
+    if (res < 0)
+        res = -errno;
+
+    close(fd);
+    return res;
+}
 
 struct fuse_operations unionfs_oper = { 
 .getattr = unionfs_getattr, 
 .readdir = unionfs_readdir,
 .open    = unionfs_open,
 .read    = unionfs_read,
+.write   = unionfs_write,
+.create = unionfs_create,
 };

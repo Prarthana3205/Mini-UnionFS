@@ -88,27 +88,29 @@ int unionfs_unlink(const char *path)
 		return -EINVAL;
 	}
 
-	char dir_part[PATH_MAX];
-	const char *slash = strrchr(path, '/');
-	if (slash == NULL) {
-		dir_part[0] = '\0';
-	} else {
-		size_t len = (size_t)(slash - path + 1);
-		if (len >= sizeof(dir_part)) {
-			return -ENAMETOOLONG;
+		char dir_part[PATH_MAX];
+		const char *slash = strrchr(path, '/');
+		if (slash == NULL) {
+			if (snprintf(whiteout_path, sizeof(whiteout_path), "%s/.wh.%s", state->upper_dir, base) >= (int)sizeof(whiteout_path)) {
+				return -ENAMETOOLONG;
+			}
+		} else {
+			size_t len = (size_t)(slash - path + 1);
+			if (len >= sizeof(dir_part)) {
+				return -ENAMETOOLONG;
+			}
+			memcpy(dir_part, path, len);
+			dir_part[len] = '\0';
+
+			if (snprintf(whiteout_path, sizeof(whiteout_path), "%s%s.wh.%s", state->upper_dir, dir_part, base) >= (int)sizeof(whiteout_path)) {
+				return -ENAMETOOLONG;
+			}
 		}
-		memcpy(dir_part, path, len);
-		dir_part[len] = '\0';
-	}
 
-	if (snprintf(whiteout_path, sizeof(whiteout_path), "%s%s.wh.%s", state->upper_dir, dir_part, base) >= (int)sizeof(whiteout_path)) {
-		return -ENAMETOOLONG;
-	}
-
-	int fd = creat(whiteout_path, 0644);
-	if (fd == -1) {
-		return -errno;
-	}
+		int fd = creat(whiteout_path, 0644);
+		if (fd == -1) {
+			return -errno;
+		}
 
 	close(fd);
 	return 0;

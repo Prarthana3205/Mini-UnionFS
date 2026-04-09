@@ -35,6 +35,22 @@ static int unionfs_getattr(const char *path, struct stat *stbuf, struct fuse_fil
 }
 
 
+// ---------------- ACCESS ----------------
+static int unionfs_access(const char *path, int mask)
+{
+    char resolved[PATH_MAX];
+    int res = resolve_path(path, resolved);
+
+    if (res == -ENOENT)
+        return -ENOENT;
+
+    if (access(resolved, mask) == -1)
+        return -errno;
+
+    return 0;
+}
+
+
 // ---------------- READDIR ----------------
 static int unionfs_readdir(const char *path,
                            void *buf,
@@ -244,6 +260,7 @@ static int unionfs_write(const char *path,
 // ---------------- OPERATIONS ----------------
 struct fuse_operations unionfs_oper = {
     .getattr = unionfs_getattr,
+    .access  = unionfs_access,
     .readdir = unionfs_readdir,
     .open    = unionfs_open,
     .read    = unionfs_read,
